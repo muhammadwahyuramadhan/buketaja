@@ -1775,6 +1775,54 @@
         const SESSION_TIMEOUT_MS = 60 * 60 * 1000; // Timeout sesi otomatis 1 jam
         const LOCKOUT_DURATION_MS = 5 * 60 * 1000; // Lockout 5 menit setelah 3x gagal login
         const LOGO_DOUBLE_CLICK_WINDOW_MS = 1000;  // 2x klik berturut-turut dalam 1 detik
+        // ==========================================
+// FUNGSI CACHE LOKAL & NETWORK (YANG HILANG)
+// ==========================================
+function loadLocalCache() {
+    try {
+        const cachedState = localStorage.getItem(STORAGE_KEY_STATE);
+        if (cachedState) {
+            const parsed = JSON.parse(cachedState);
+            appState = { ...appState, ...parsed };
+        }
+        const cachedCart = localStorage.getItem(STORAGE_KEY_CART);
+        if (cachedCart) cart = JSON.parse(cachedCart) || [];
+
+        const cachedVouchers = localStorage.getItem(STORAGE_KEY_VOUCHERS);
+        if (cachedVouchers) claimedVouchers = JSON.parse(cachedVouchers) || [];
+    } catch (e) {
+        console.warn("Gagal memuat cache lokal:", e);
+    }
+}
+
+function saveLocalCache() {
+    try {
+        localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(appState));
+        localStorage.setItem(STORAGE_KEY_CART, JSON.stringify(cart));
+        localStorage.setItem(STORAGE_KEY_VOUCHERS, JSON.stringify(claimedVouchers));
+    } catch (e) {
+        console.warn("Gagal menyimpan cache lokal:", e);
+    }
+}
+
+function clearLocalBrowserCache() {
+    localStorage.removeItem(STORAGE_KEY_STATE);
+    localStorage.removeItem(STORAGE_KEY_CART);
+    localStorage.removeItem(STORAGE_KEY_VOUCHERS);
+    showToast("Cache Dibersihkan", "Memuat ulang data terbaru dari server...", "info");
+    setTimeout(() => location.reload(), 800);
+}
+
+function setupNetworkListeners() {
+    const banner = document.getElementById("offlineNetworkBanner");
+    if (!banner) return;
+    const updateStatus = () => {
+        banner.classList.toggle("hidden", navigator.onLine);
+    };
+    window.addEventListener("online", updateStatus);
+    window.addEventListener("offline", updateStatus);
+    updateStatus();
+}
 
         // ==========================================
         // 2. STATE GLOBAL APLIKASI
