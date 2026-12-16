@@ -1833,136 +1833,185 @@
         let currentSendWaOrder = null;
         let inventoryChartInstance = null;
 
-        // ==========================================
-        // 3. INISIALISASI & SINKRONISASI CLOUD
-        // ==========================================
-        document.addEventListener("DOMContentLoaded", () => {
-            loadLocalCache();
-            setupNetworkListeners();
-            setupOutsideClickHandlers();
-            renderAllViews();
+// ==========================================
+// 3. INISIALISASI & SINKRONISASI CLOUD (DIPERBAIKI)
+// ==========================================
+document.addEventListener("DOMContentLoaded", () => {
+    loadLocalCache();
+    setupNetworkListeners();
+    setupOutsideClickHandlers();
+    renderAllViews();
+    updateCartBadge();
+    updateHistoryBadge();
+    checkAdminSessionValid();
+    startAdminSessionWatchdog();
+    startAdminRealtimeClock();
+    pollCloudStateSmart(true); // Langsung tarik data saat halaman dibuka
+});
+
+// Konversi otomatis link Google Drive agar muncul di <img>
+function normalizeImageUrl(url) {
+    if (!url || typeof url !== "string") return "";
+    const trimmed = url.trim();
+    if (trimmed.startsWith("data:image")) return trimmed;
+
+    // Tangkap ID file dari berbagai format URL Google Drive
+    const driveMatch = trimmed.match(/(?:drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)|docs\.google\.com\/uc\?id=)([a-zA-Z0-9_-]{15,})/);
+    if (driveMatch && driveMatch[1]) {
+        return `https://lh3.googleusercontent.com/d/${driveMatch[1]}=s1000`;
+    }
+    return trimmed;
+}
+
+// Normalisasi struktur JSON apapun yang dikirim oleh Apps Script ke dalam appState
+function mergeCloudPayloadToState(raw) {
+    if (!raw || typeof raw !== "object") return false;
+
+    // Ambil sumber objek utama (bisa di raw.state, raw.data, atau langsung di root raw)
+    const src = raw.state || raw.data || raw;
+    let hasValidData = false;
+
+    if (src.settings && typeof src.settings === "object") {
+        appState.settings = { ...appState.settings, ...src.settings };
+        if (appState.settings.storeLogo) {
+            appState.settings.storeLogo = normalizeImageUrl(appState.settings.storeLogo);
+        }
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.products)) {
+        appState.products = src.products.map(p => ({
+            ...p,
+            active: p.active !== false && p.active !== "FALSE" && p.active !== "false",
+            prices: p.prices || {
+                SMALL: Number(p.priceSmall || p.small || 0),
+                MEDIUM: Number(p.priceMedium || p.medium || 0),
+                LARGE: Number(p.priceLarge || p.large || 0)
+            },
+            imgFront: normalizeImageUrl(p.imgFront || p.image || p.foto1 || ""),
+            imgSide: normalizeImageUrl(p.imgSide || p.foto2 || ""),
+            imgDetail: normalizeImageUrl(p.imgDetail || p.foto3 || "")
+        }));
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.orders)) {
+        appState.orders = src.orders.map(o => ({
+            ...o,
+            transferProofUrl: normalizeImageUrl(o.transferProofUrl || ""),
+            review: o.review ? {
+                ...o.review,
+                photoUrl: normalizeImageUrl(o.review.photoUrl || "")
+            } : null
+        }));
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.vouchers)) {
+        appState.vouchers = src.vouchers;
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.banks)) {
+        appState.banks = src.banks;
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.paymentMethods) && src.paymentMethods.length > 0) {
+        appState.paymentMethods = src.paymentMethods;
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.chatTemplates) && src.chatTemplates.length > 0) {
+        appState.chatTemplates = src.chatTemplates;
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.inventoryItems)) {
+        appState.inventoryItems = src.inventoryItems;
+        hasValidData = true;
+    }
+
+    if (Array.isArray(src.inventoryLogs)) {
+        appState.inventoryLogs = src.inventoryLogs;
+        hasValidData = true;
+    }
+
+    return hasValidData;
+}
+
+async function callGasApi(action, payload = {}) {
+    if (!GAS_WEBAPP_URL || GAS_WEBAPP_URL.includes("REPLACE_WITH_YOUR_DEPLOYMENT_ID")) {
+        return { status: "offline_demo" };
+    }
+
+    // 1. Jika aksi hanya membaca data (getAllData), gunakan GET terlebih dahulu agar bebas masalah redirect POST
+    if (action === "getAllData") {
+        try {
+            const getUrl = `${GAS_WEBAPP_URL}?action=getAllData&_t=${Date.now()}`;
+            const getRes = await fetch(getUrl, {
+                method: "GET",
+                redirect: "follow"
+            });
+            if (getRes.ok) {
+                const text = await getRes.text();
+                const parsed = JSON.parse(text);
+                if (parsed && typeof parsed === "object") return parsed;
+            }
+        } catch (getErr) {
+            console.warn("Fallback ke POST untuk getAllData:", getErr);
+        }
+    }
+
+    // 2. Eksekusi POST standar (text/plain menghindari preflight OPTIONS CORS)
+    const postRes = await fetch(GAS_WEBAPP_URL, {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action, ...payload })
+    });
+
+    const rawText = await postRes.text();
+    try {
+        return JSON.parse(rawText);
+    } catch (e) {
+        console.error("Respons Apps Script bukan JSON valid:", rawText.slice(0, 300));
+        throw new Error("Format respons server tidak valid. Pastikan akses Web App disetel ke 'Anyone' (Siapa saja).");
+    }
+}
+
+async function pollCloudStateSmart(showFeedback = false) {
+    const syncIcon = document.getElementById("liveSyncIcon");
+    if (syncIcon) syncIcon.classList.add("fa-spin");
+
+    try {
+        const data = await callGasApi("getAllData");
+        const updated = mergeCloudPayloadToState(data);
+
+        if (updated) {
+            saveLocalCache();
             updateCartBadge();
             updateHistoryBadge();
-            checkAdminSessionValid();
-            startAdminSessionWatchdog();
-            startAdminRealtimeClock();
-            pollCloudStateSmart(false);
-        });
-
-        function loadLocalCache() {
-            try {
-                const cachedState = localStorage.getItem(STORAGE_KEY_STATE);
-                if (cachedState) {
-                    const parsed = JSON.parse(cachedState);
-                    appState = { ...appState, ...parsed };
-                }
-                const cachedCart = localStorage.getItem(STORAGE_KEY_CART);
-                if (cachedCart) cart = JSON.parse(cachedCart) || [];
-
-                const cachedVouchers = localStorage.getItem(STORAGE_KEY_VOUCHERS);
-                if (cachedVouchers) claimedVouchers = JSON.parse(cachedVouchers) || [];
-            } catch (e) {
-                console.warn("Gagal membaca cache lokal:", e);
+            renderAllViews();
+            if (showFeedback) {
+                showToast("Tersinkronisasi", "Data terbaru berhasil dimuat dari Google Apps Script.", "success");
             }
-            updateLocalCacheSizeBadge();
-        }
-
-        function saveLocalCache() {
-            try {
-                localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(appState));
-                localStorage.setItem(STORAGE_KEY_CART, JSON.stringify(cart));
-                localStorage.setItem(STORAGE_KEY_VOUCHERS, JSON.stringify(claimedVouchers));
-            } catch (e) {
-                console.warn("Cache lokal penuh:", e);
-            }
-            updateLocalCacheSizeBadge();
-        }
-
-        function updateLocalCacheSizeBadge() {
-            const badge = document.getElementById("localCacheSizeBadge");
-            if (!badge) return;
-            let totalBytes = 0;
-            for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                const v = localStorage.getItem(k) || "";
-                totalBytes += (k.length + v.length) * 2;
-            }
-            badge.textContent = (totalBytes / 1024).toFixed(1) + " KB";
-        }
-
-        function clearLocalBrowserCache() {
-            openConfirmModal({
-                title: "Bersihkan Cache Lokal?",
-                message: "Memori sementara di browser ini akan dibersihkan dan data terbaru akan dimuat ulang dari server.",
-                confirmText: "Bersihkan",
-                onConfirm: () => {
-                    localStorage.removeItem(STORAGE_KEY_STATE);
-                    localStorage.removeItem(STORAGE_KEY_CART);
-                    localStorage.removeItem(STORAGE_KEY_VOUCHERS);
-                    cart = [];
-                    claimedVouchers = [];
-                    appliedVoucher = null;
-                    updateCartBadge();
-                    updateLocalCacheSizeBadge();
-                    showToast("Cache Dibersihkan", "Memuat ulang data terbaru...", "success");
-                    pollCloudStateSmart(true);
-                }
-            });
-        }
-
-        async function callGasApi(action, payload = {}) {
-            if (!GAS_WEBAPP_URL || GAS_WEBAPP_URL.includes("REPLACE_WITH_YOUR_DEPLOYMENT_ID")) {
-                return { status: "offline_demo" };
-            }
-            const res = await fetch(GAS_WEBAPP_URL, {
-                method: "POST",
-                headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify({ action, ...payload })
-            });
-            return await res.json();
-        }
-
-        async function pollCloudStateSmart(showFeedback = false) {
-            const syncIcon = document.getElementById("liveSyncIcon");
-            if (syncIcon) syncIcon.classList.add("fa-spin");
-            try {
-                const data = await callGasApi("getAllData");
-                if (data && data.status === "success" && data.state) {
-                    appState = { ...appState, ...data.state };
-                    saveLocalCache();
-                    renderAllViews();
-                    if (showFeedback) {
-                        showToast("Tersinkronisasi", "Data terbaru berhasil dimuat dari Database.", "success");
-                    }
-                } else if (showFeedback) {
-                    renderAllViews();
-                    showToast("Mode Lokal Aktif", "Menampilkan data dari penyimpanan lokal.", "info");
-                }
-            } catch (err) {
-                if (showFeedback) {
-                    showToast("Gagal Sinkronisasi", "Periksa koneksi internet atau URL Apps Script.", "error");
-                }
-            } finally {
-                if (syncIcon) syncIcon.classList.remove("fa-spin");
+        } else {
+            renderAllViews();
+            if (showFeedback) {
+                showToast("Info Server", "Koneksi berhasil, namun data dari sheet masih kosong.", "info");
             }
         }
-
-        function setupNetworkListeners() {
-            const updateBanner = () => {
-                const banner = document.getElementById("offlineNetworkBanner");
-                if (!banner) return;
-                if (navigator.onLine) {
-                    banner.classList.add("hidden");
-                    pollCloudStateSmart(false);
-                } else {
-                    banner.classList.remove("hidden");
-                }
-            };
-            window.addEventListener("online", updateBanner);
-            window.addEventListener("offline", updateBanner);
-            updateBanner();
+    } catch (err) {
+        console.error("Detail Error Sinkronisasi GAS:", err);
+        renderAllViews();
+        if (showFeedback) {
+            showToast("Gagal Memuat Data", err.message || "Periksa pengaturan Deploy Web App Apps Script.", "error");
         }
-
+    } finally {
+        if (syncIcon) syncIcon.classList.remove("fa-spin");
+    }
+}
         // ==========================================
         // 4. UTILITAS UI, TOAST, FORMAT & MODAL
         // ==========================================
